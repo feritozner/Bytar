@@ -1,998 +1,534 @@
-let map = null;
-let markerLayer = null;
-let metricsChartInstance = null; 
+'use strict';
 
-function tableFilter(input, containerId, rowSelector) {
-    const filter = input.value.toLowerCase();
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    const items = container.querySelectorAll(rowSelector);
-    items.forEach(item => {
-        const text = item.textContent || item.innerText;
-        if (text.toLowerCase().indexOf(filter) > -1) {
-            item.style.display = rowSelector === 'tr' ? "" : "flex";
-        } else {
-            item.style.display = "none";
-        }
-    });
-}
-
-function switchPage(pageId) {
-    document.querySelectorAll('.page').forEach(page => page.style.display = 'none');
-    document.getElementById('page-' + pageId).style.display = 'block';
-    document.querySelectorAll('.nav-items li').forEach(li => li.classList.remove('active'));
-    
-    const targetNav = document.getElementById('nav-' + pageId);
-    if(targetNav) targetNav.classList.add('active');
-
-    if(pageId === 'overview' && map !== null) {
-        setTimeout(() => map.invalidateSize(), 150);
-    }
-    
-    if (pageId === 'connections' && document.getElementById('connectionsTableBody').innerHTML === '') loadConnections(document.getElementById('btn-conn'));
-    if (pageId === 'lports' && document.getElementById('lportsTableBody').innerHTML === '') loadParsedData('lports', 4, document.getElementById('btn-ports'));
-    if (pageId === 'firewall' && document.getElementById('firewallTableBody').innerHTML === '') loadParsedData('firewall', 2, document.getElementById('btn-fw'));
-    if (pageId === 'wifipass' && document.getElementById('wifipassTableBody').innerHTML === '') loadParsedData('wifipass', 2, document.getElementById('btn-wifi'));
-    if (pageId === 'tasks' && document.querySelectorAll('#tasksContainer .task-block').length === 0) loadRawTasks(document.getElementById('btn-serv'));
-    
-}
-
-function updateMetricsChart(conn = 0, ports = 0, servs = 0) {
-    const ctx = document.getElementById('metricsChart').getContext('2d');
-    
-    if (metricsChartInstance) {
-        metricsChartInstance.data.datasets[0].data = [conn, ports, servs];
-        metricsChartInstance.update();
-        return;
-    }
-
-    metricsChartInstance = new Chart(ctx, {
-        type: 'doughnut',
-        data: {
-            labels: ['Connections', 'Ports', 'Tasks'],
-            datasets: [{
-                data: [conn, ports, servs],
-                backgroundColor: ['#2f81f7', '#ffab00', '#10b981'],
-                borderColor: '#1b1e24',
-                borderWidth: 2,
-                hoverOffset: 4
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            cutout: '75%',
-            plugins: {
-                legend: {
-                    position: 'bottom',
-                    labels: { color: '#8492a6', font: { size: 10, family: 'monospace' }, boxWidth: 10, padding: 10 }
-                }
-            }
-        }
-    });
-}
-
-function initMap() {
-    document.getElementById('worldMap').style.backgroundColor = '#0d1117'; 
-
-    const worldBounds = [[-90, -180], [90, 180]];
-
-    map = L.map('worldMap', { 
-        zoomControl: false,
-        minZoom: 1.5,
-        maxBounds: worldBounds,
-        maxBoundsViscosity: 1.0
-    }).setView([25.0, 10.0], 2);
-
-    const continents = [
-        { name: 'NORTH AMERICA', coords: [45, -100] },
-        { name: 'SOUTH AMERICA', coords: [-15, -60] },
-        { name: 'EUROPE', coords: [48, 15] },
-        { name: 'AFRICA', coords: [5, 20] },
-        { name: 'ASIA', coords: [45, 90] },
-        { name: 'OCEANIA', coords: [-25, 140] }
-    ];
-
-    continents.forEach(c => {
-        const continentIcon = L.divIcon({
-            className: 'continent-label',
-            html: c.name,
-            iconSize: [200, 20],
-            iconAnchor: [100, 10]
-        });
-        L.marker(c.coords, { icon: continentIcon, interactive: false }).addTo(map);
-    });
-    
-    fetch('world.geojson')
-        .then(response => response.json())
-        .then(data => {
-            L.geoJSON(data, {
-                style: {
-                    color: "#30363d",
-                    weight: 1,
-                    fillColor: "#161b22",
-                    fillOpacity: 1
-                },
-                onEachFeature: function (feature, layer) {
-                    if (feature.properties && feature.properties.name) {
-                        try {
-
-                            let targetBounds = layer.getBounds(); 
-                            
-                            if (feature.geometry.type === 'MultiPolygon' && layer.getLayers) {
-                                let maxArea = 0;
-                                layer.getLayers().forEach(subLayer => {
-                                    const b = subLayer.getBounds();
-                                    const area = (b.getNorth() - b.getSouth()) * (b.getEast() - b.getWest());
-                                    if (area > maxArea) {
-                                        maxArea = area;
-                                        targetBounds = b;
-                                    }
-                                });
-                            }
-
-                            const centerPos = targetBounds.getCenter();
-                            
-                            const size = Math.max(targetBounds.getEast() - targetBounds.getWest(), targetBounds.getNorth() - targetBounds.getSouth());
-                            
-                            let sizeClass = 'country-small';
-                            if (size > 15) sizeClass = 'country-huge';       
-                            else if (size > 4) sizeClass = 'country-medium';
-
-                            const labelIcon = L.divIcon({
-                                className: `country-label ${sizeClass}`,
-                                html: feature.properties.name,
-                                iconSize: [120, 20],
-                                iconAnchor: [60, 10]
-                            });
-                            
-                            L.marker(centerPos, { icon: labelIcon, interactive: false }).addTo(map);
-                            
-                        } catch(e) {
-                            console.error("Label error on:", feature.properties.name);
-                        }
-                    }
-                }
-            }).addTo(map);
-        })
-        .catch(err => console.error("Failed to load map data:", err));
-    
-    markerLayer = L.layerGroup().addTo(map);
-    
-    map.on('zoomend', function() {
-        const currentZoom = map.getZoom();
-        const mapElement = document.getElementById('worldMap');
-        
-        mapElement.classList.toggle('show-huge', currentZoom >= 3);
-        mapElement.classList.toggle('hide-continents', currentZoom >= 4);
-        mapElement.classList.toggle('show-medium', currentZoom >= 4);
-        mapElement.classList.toggle('show-small', currentZoom >= 5);
-    });
-
-    map.fire('zoomend');
-
-    setTimeout(() => { if (map !== null) map.invalidateSize(); }, 200);
-}
-
-window.onload = () => {
-    initMap();
-    updateMetricsChart(0, 0, 0); 
+/* ================= helpers ================= */
+const $ = id => document.getElementById(id);
+const $$ = s => document.querySelectorAll(s);
+const on = (id, ev, fn) => { const el = $(id); if (el) el[ev] = fn; else console.warn('Missing element #' + id); };
+const safe = (name, fn) => { try { fn(); } catch (e) { console.error('Init failed: ' + name, e); } };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clock = ms => new Date(ms).toLocaleTimeString('en-GB');
+const dur = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'; };
+const post = url => fetch(url, { method: 'POST' });
+const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+const cn = code => { try { return regionNames.of(code) || code; } catch { return code; } };
+const GEO_LABEL = { local: 'local network', pending: 'scanning', failed: 'lookup failed' };
+const STATE_COL = { ESTABLISHED: '#34d399', LISTENING: '#60a5fa', UDP: '#818cf8', TIME_WAIT: '#fb923c', CLOSE_WAIT: '#f97316', SYN_SENT: '#fbbf24', SYN_RECEIVED: '#eab308', FIN_WAIT_1: '#fb923c', FIN_WAIT_2: '#fb923c', LAST_ACK: '#fb923c', CLOSING: '#fb923c', CLOSED: '#f87171' };
+const TITLES = {
+    dashboard: ['Dashboard', 'Real-time overview of host network activity'],
+    connections: ['Connections', 'Every socket seen on this host, enriched with geo and process data'],
+    history: ['History', 'Closed connections archived with full details'],
+    traffic: ['Traffic', 'Live packet capture for a single remote IP'],
 };
 
-async function runGlobalScan() {
-    const btn = document.getElementById('mainScanBtn');
-    const btnText = document.getElementById('btnText');
-    const spinner = document.getElementById('btnSpinner');
-    const status = document.getElementById('globalStatus');
+/* sorting */
+const addrKey = a => { const i = a.lastIndexOf(':'), h = a.slice(0, i), p = +a.slice(i + 1), m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/); return m ? ((+m[1] * 256 + +m[2]) * 256 + +m[3]) * 256 + +m[4] + p / 1e5 : h; };
+const cmp = (a, b) => (typeof a === 'number' && typeof b === 'number') ? a - b : String(a).localeCompare(String(b), 'en', { numeric: true });
+const SORT = {
+    state: c => c.state, proto: c => c.proto, local: c => addrKey(c.local), remote: c => addrKey(c.remote || ''),
+    country: c => c.country ? cn(c.country) : '~', org: c => c.org || '~', proc: c => (c.proc?.name || '~').toLowerCase(),
+    time: c => c.closed || c.changed, dur: c => (c.closed || c.changed) - c.first,
+};
+const sortSt = { live: { k: null, d: 1 }, hist: { k: null, d: 1 } }, sortTimers = {};
 
-    document.getElementById('targetSearch').value = '';
+/* state */
+const live = new Map(), hist = new Map(), lrows = new Map(), hrows = new Map(), markers = new Map(), lastSt = new Map();
+const CH = {};
+let map, layer, scanMarker = null, running = false, selKey = null, selConn = null, selTr = null, statsTimer = null;
+let feed = [];
 
-    btn.disabled = true;
-    btnText.innerText = "Running...";
-    spinner.classList.remove('hidden');
-    status.innerText = "TELEMETRY INGESTION ACTIVE";
-    
-    markerLayer.clearLayers();
-    document.getElementById('ipListContainer').innerHTML = "";
-    updateMetricsChart(0, 0, 0); 
+/* ================= shared rendering ================= */
+function geoCell(c) {
+    if (c.geo === 'ok') return esc(cn(c.country));
+    if (c.geo === 'local') return '<span class="muted">Local network</span>';
+    if (c.geo === 'pending') return '<span class="warn">Scanning…</span>';
+    if (c.geo === 'failed') return '<span class="bad" title="IP lookup failed. It will be retried in 5 minutes.">Lookup failed</span>';
+    return '';
+}
 
-    try {
-        const [connRes, portsRes, servRes] = await Promise.all([
-            fetch('/api/connections'), fetch('/api/lports'), fetch('/api/tasks')
-        ]);
+function cells(c, h) {
+    const p = c.proc;
+    return `<td><span class="badge st-${esc(c.state)}">${esc(c.state)}</span>${c.prev ? `<span class="prev">← ${esc(c.prev)}</span>` : ''}</td>` +
+        `<td>${esc(c.proto)}</td><td>${esc(c.local)}</td><td>${esc(c.remote)}</td><td>${geoCell(c)}</td>` +
+        `<td>${c.geo === 'ok' ? esc(c.org) : ''}</td><td>${p ? esc(p.name) : ''} <span class="prev">${c.pid}</span></td>` +
+        `<td>${h ? clock(c.closed) : clock(c.changed)}</td>` + (h ? `<td>${dur(c.closed - c.first)}</td>` : '');
+}
 
-        const connData = await connRes.json();
-        const portsData = await portsRes.json();
-        const servData = await servRes.json();
+const hay = c => { const p = c.proc || {}; return [c.state, c.proto, c.local, c.remote, GEO_LABEL[c.geo], c.country, c.country && cn(c.country), c.city, c.org, p.name, p.path, p.cmd, c.pid].join(' ').toLowerCase(); };
+const val = id => ($(id)?.value || '').trim().toLowerCase();
+const chk = id => !!$(id)?.checked;
+function matchLive(c) {
+    const sf = $('stateFilter')?.value || '';
+    if (!c.remote && !chk('showListen') && sf !== 'LISTENING' && sf !== 'UDP') return false;
+    if (sf && c.state !== sf) return false;
+    if (chk('onlyFailed') && c.geo !== 'failed') return false;
+    return hay(c).includes(val('filter'));
+}
+const matchHist = c => hay(c).includes(val('hfilter'));
 
-        const connCount = connData.length || 0;
-        let portsCount = 0;
-        if(portsData.result) portsData.result.split('\n').forEach(l => { if(l.trim() && l.split(/\s+/).length >= 4) portsCount++; });
+function makeRow(body, onclick) {
+    const tr = document.createElement('tr');
+    tr.onclick = () => onclick(tr);
+    body.prepend(tr);
+    return tr;
+}
 
-        let servCount = 0;
-        if(servData.result) {
-            const lines = servData.result.split('\n');
-            for(let i = 2; i < lines.length; i++) {
-                const line = lines[i].trim();
-                if(!line) continue;
-                const parts = line.split(/\s+/);
-                if(parts.length >= 3) {
-                    servCount++;
-                }
-            }
+/* ================= live list ================= */
+function upsert(c, flash, quiet) {
+    if (!quiet && c.remote) {
+        const was = lastSt.get(c.key);
+        if (was === undefined) pushFeed(c, `${c.proc ? c.proc.name : 'PID ' + c.pid} → ${c.remote}`, c.state);
+        else if (was !== c.state) pushFeed(c, `${c.remote}  ${was} → ${c.state}`, c.state);
+    }
+    lastSt.set(c.key, c.state);
+
+    live.set(c.key, c);
+    let tr = lrows.get(c.key);
+    if (!tr) { tr = makeRow($('tbody'), t => openDetail(live.get(c.key), t, c.key)); lrows.set(c.key, tr); }
+    tr.className = (c.state === 'CLOSED' ? 'closed ' : '') + (selTr === tr ? 'sel' : '');
+    tr.innerHTML = cells(c, false);
+    if (flash) { void tr.offsetWidth; tr.classList.add('flash'); }
+    tr.style.display = matchLive(c) ? '' : 'none';
+    syncMarker(c.rhost);
+    if (selKey === c.key) { selConn = c; detail(); }
+    if (sortSt.live.k) schedSort('live');
+    scheduleStats();
+}
+
+function drop(key) {
+    const c = live.get(key);
+    live.delete(key); lastSt.delete(key);
+    if (selTr === lrows.get(key)) { selTr = null; selKey = null; }
+    lrows.get(key)?.remove(); lrows.delete(key);
+    if (c) syncMarker(c.rhost);
+    scheduleStats();
+}
+
+function clearLive() {
+    live.clear(); lrows.clear(); lastSt.clear(); $('tbody').innerHTML = '';
+    markers.forEach(m => m.remove()); markers.clear();
+    selTr = null; selKey = null; scheduleStats();
+}
+
+/* ================= history ================= */
+function addHist(c) {
+    const id = c.key + '|' + c.closed;
+    if (hist.has(id)) return;
+    hist.set(id, c);
+    const tr = makeRow($('hbody'), t => openDetail(c, t, null));
+    tr.innerHTML = cells(c, true);
+    tr.style.display = matchHist(c) ? '' : 'none';
+    hrows.set(id, tr);
+    $('histCount').textContent = hist.size;
+    if (sortSt.hist.k) schedSort('hist');
+}
+
+function clearHist() { hist.clear(); hrows.clear(); $('hbody').innerHTML = ''; $('histCount').textContent = 0; }
+
+/* ================= detail drawer ================= */
+const kv = rows => '<dl class="kv">' + rows.map(([k, v]) => `<dt>${k}</dt><dd>${v === undefined || v === null || v === '' ? '<span class="muted">—</span>' : esc(v)}</dd>`).join('') + '</dl>';
+
+function openDetail(c, tr, liveKey) {
+    selTr?.classList.remove('sel');
+    selTr = tr; selKey = liveKey; selConn = c;
+    tr?.classList.add('sel');
+    $('drawer').classList.add('open');
+    detail();
+    const m = markers.get(c.rhost);
+    if (m && $('tab-dashboard').classList.contains('active')) map.flyTo(m.getLatLng(), Math.max(map.getZoom(), 4));
+}
+
+function detail() {
+    const c = selConn;
+    if (!c) return;
+    const p = c.proc || {};
+    $('drawerTitle').textContent = c.remote || c.local;
+    $('drawerSub').textContent = p.name ? p.name + ' · PID ' + c.pid : 'PID ' + c.pid;
+    const geo = c.geo === 'ok' ? 'Resolved' : (GEO_LABEL[c.geo] || '');
+    $('detail').innerHTML =
+        `<section class="dsec"><h4>Connection</h4>${kv([
+            ['State', c.state + (c.prev ? ` (previous: ${c.prev})` : '')], ['Protocol', c.proto],
+            ['Local', c.local], ['Remote', c.remote],
+            ['First seen', clock(c.first)], ['Last change', clock(c.changed)],
+            ...(c.closed ? [['Closed', clock(c.closed) + ' · lasted ' + dur(c.closed - c.first)]] : []),
+        ])}</section>` +
+        `<section class="dsec"><h4>Geolocation</h4>${kv([
+            ['Lookup', geo], ['Country', c.country && cn(c.country)], ['City', c.city],
+            ['Organization', c.org], ['Coordinates', c.loc],
+        ])}</section>` +
+        `<section class="dsec"><h4>Process</h4>${kv([
+            ['Name', p.name || (c.pid === 0 ? 'No owning process (connection closing)' : 'Resolving…')],
+            ['PID', c.pid], ['Parent PID', p.ppid], ['Executable', p.path], ['Command line', p.cmd],
+        ])}</section><div class="actions" id="dActions"></div>`;
+    const act = $('dActions');
+    if (c.rhost) {
+        act.insertAdjacentHTML('beforeend', '<button class="btn primary" id="watchBtn">Monitor traffic</button>');
+        $('watchBtn').onclick = () => { switchTab('traffic'); startCapture(c.rhost); };
+        if (markers.has(c.rhost)) {
+            act.insertAdjacentHTML('beforeend', '<button class="btn" id="locBtn">Locate on map</button>');
+            $('locBtn').onclick = () => {
+                switchTab('dashboard');
+                const m = markers.get(c.rhost);
+                setTimeout(() => { map.invalidateSize(); map.flyTo(m.getLatLng(), Math.max(map.getZoom(), 5)); m.openPopup(); }, 60);
+            };
         }
-        
-        updateMetricsChart(connCount, portsCount, servCount);
-
-        const countryTbody = document.getElementById('countryTableBody');
-        let unknownCount = 0;
-        let cCounts = {};
-
-        if (!connData || connData.length === 0) {
-            document.getElementById('ipListContainer').innerHTML = `<div class="empty-state">No active telemetry captured.</div>`;
-            document.getElementById('ipListCount').innerText = "0";
-            countryTbody.innerHTML = `<tr><td colspan="2" class="empty-state">No active mappings</td></tr>`;
-            document.getElementById('stat-unknown').innerText = "0";
-        } else {
-            const listContainer = document.getElementById('ipListContainer');
-            document.getElementById('ipListCount').innerText = connData.length;
-
-            let ipListHTML = "";
-
-            connData.forEach(conn => {
-                const org = conn.org && conn.org !== "-" ? conn.org : "Unresolved ASN / Org";
-                const country = conn.country && conn.country !== "-" ? conn.country : "Unknown Origin";
-                
-                let sRemote = DOMPurify.sanitize(conn.remote_ip);
-                let sLocal = DOMPurify.sanitize(conn.local_ip);
-                let sProto = DOMPurify.sanitize(conn.protocol);
-                let sProtoLower = sProto.toLowerCase();
-                let sOrg = DOMPurify.sanitize(org);
-                let sCountry = DOMPurify.sanitize(country);
-                
-                ipListHTML += `
-                    <div class="ip-list-item target-item">
-                        <div class="ip-main"><span>${sRemote}</span><span class="badge ${sProtoLower}">${sProto}</span></div>
-                        <div class="ip-sub">
-                            <div class="ip-sub-row"><span style="color: var(--text-main); font-weight: bold; overflow: hidden; text-overflow: ellipsis;">${sOrg}</span></div>
-                            <div class="ip-sub-row"><span>${sCountry}</span><span>L: ${sLocal}</span></div>
-                        </div>
-                    </div>`;
-
-                if (!conn.country || conn.country === "-" || conn.country === "0,0") {
-                    unknownCount++;
-                } else {
-                    cCounts[conn.country] = (cCounts[conn.country] || 0) + 1;
-                }
-
-                if (conn.loc && conn.loc !== "" && conn.loc !== "0,0") {
-                    const coords = conn.loc.split(',');
-                    if (coords.length === 2) {
-                       
-                        const jitterLat = (Math.random() - 0.5) * 0.8;
-                        const jitterLng = (Math.random() - 0.5) * 0.8;
-
-                        const lat = parseFloat(coords[0].trim()) + jitterLat;
-                        const lng = parseFloat(coords[1].trim()) + jitterLng;
-
-                        if (!isNaN(lat) && !isNaN(lng)) {
-                            const color = sProto === 'TCP' ? '#2f81f7' : '#ffab00';
-                            const popupContent = DOMPurify.sanitize(`
-                                <div style="font-family: monospace; font-size: 11px; min-width: 180px;">
-                                    <b style="color:var(--primary-color)">[NETWORK CONNECTION]</b><br>
-                                    <b>IP:</b> ${conn.remote_ip}<br>
-                                    <b>Protocol:</b> ${conn.protocol}<br>
-                                    <b>Local Socket:</b> ${conn.local_ip}<br>
-                                    <b>Country:</b> ${sCountry}<br>
-                                    <b>Organization:</b> ${sOrg}
-                                </div>
-                            `);
-                            
-                            L.circleMarker([lat, lng], { radius: 4, fillColor: color, color: "#fff", weight: 0.8, opacity: 1, fillOpacity: 0.6 })
-                              .addTo(markerLayer).bindPopup(popupContent); 
-                        }
-                    }
-                }
-            });
-            
-            listContainer.innerHTML = ipListHTML;
-
-            let countryHTML = "";
-            const sortedCountries = Object.keys(cCounts).sort((a, b) => cCounts[b] - cCounts[a]);
-            if (sortedCountries.length === 0) {
-                countryTbody.innerHTML = `<tr><td colspan="2" class="empty-state">No mapped origins</td></tr>`;
-            } else {
-                sortedCountries.forEach(c => {
-                    let sCountry = DOMPurify.sanitize(c);
-                    let sCount = DOMPurify.sanitize(cCounts[c]);
-                    countryHTML += `<tr><td>${sCountry}</td><td style="font-weight: bold; color: var(--primary-color);">${sCount}</td></tr>`;
-                });
-                countryTbody.innerHTML = countryHTML;
-            }
-            document.getElementById('stat-unknown').innerText = unknownCount;
-        }
-        status.innerText = "Analyst Queue: Live Update";
-    } catch (e) {
-        status.innerText = "Ingestion Error";
-    } finally {
-        btn.disabled = false;
-        btnText.innerText = "Run Playbook";
-        spinner.classList.add('hidden');
     }
 }
 
-function startLoading(tbodyId, colSpan) {
-    const tbody = document.getElementById(tbodyId);
-    tbody.innerHTML = `<tr><td colspan="${colSpan}"><div class="loader-wrapper"><div class="loader-spinner"></div><span class="pct-text" id="${tbodyId}-pct">0%</span><span>Parsing Node Data...</span></div></td></tr>`;
-    let pct = 0;
-    return setInterval(() => {
-        pct += Math.floor(Math.random() * 20) + 5;
-        if (pct > 98) pct = 98;
-        const pctEl = document.getElementById(`${tbodyId}-pct`);
-        if (pctEl) pctEl.innerText = pct + '%';
-    }, 100);
-}
-
-async function loadConnections(btn) {
-    if(btn) btn.disabled = true;
-    const loadInt = startLoading('connectionsTableBody', 6);
-    try {
-        const res = await fetch('/api/connections');
-        const data = await res.json();
-        clearInterval(loadInt);
-        const tbody = document.getElementById('connectionsTableBody');
-        
-        if (!data || data.length === 0) {
-            tbody.innerHTML = "<tr><td colspan='6' class='empty-state'>No logs captured.</td></tr>";
-            return;
-        }
-        
-        let htmlString = "";
-        data.forEach(conn => {
-            let sProto = DOMPurify.sanitize(conn.protocol);
-            let sLocal = DOMPurify.sanitize(conn.local_ip);
-            let sRemote = DOMPurify.sanitize(conn.remote_ip);
-            let sCountry = DOMPurify.sanitize(conn.country);
-            let sOrg = DOMPurify.sanitize(conn.org);
-            let sPid = DOMPurify.sanitize(conn.pid);
-            
-            const badge = sProto.toLowerCase() === 'tcp' ? 'tcp' : 'udp';
-            htmlString += `<tr><td><span class="badge ${badge}">${sProto}</span></td><td>${sLocal}</td><td>${sRemote}</td><td>${sCountry}</td><td>${sOrg}</td><td><strong>${sPid}</strong></td></tr>`;
-        });
-        tbody.innerHTML = htmlString;
-    } catch (e) { 
-        clearInterval(loadInt); 
-        document.getElementById('connectionsTableBody').innerHTML = "<tr><td colspan='6' style='color:var(--danger-color);'>Log parse failure.</td></tr>"; 
-    } finally {
-        if(btn) btn.disabled = false;
-    }
-}
-
-async function scanSpecificIP() {
-    const ipInputEl = document.getElementById('ipInput');
-    let rawIp = ipInputEl.value.trim();
-    if (!rawIp) return;
-    
-    const ip = DOMPurify.sanitize(rawIp);
-    const loadInt = startLoading('ipTableBody', 2);
-    try {
-        const res = await fetch(`/api/scan?ip=${ip}`);
-        const data = await res.json();
-        clearInterval(loadInt);
-        if (data.error) throw new Error(data.error);
-        
-        const tbody = document.getElementById('ipTableBody');
-        let htmlString = "";
-        let scannedLoc = null;
-        let popupDetails = `<b style="color:#ffab00">[THREAT INTEL SCAN]</b><br>`;
-        
-        data.result.split('\n').forEach(line => {
-            const idx = line.indexOf(':');
-            if(idx > -1) {
-                let key = DOMPurify.sanitize(line.substring(0, idx).trim());
-                let val = DOMPurify.sanitize(line.substring(idx+1).trim());
-                htmlString += `<tr><td style="width: 110px; color: var(--text-muted); font-weight: 600;">${key}</td><td>${val}</td></tr>`;
-                popupDetails += `<b>${key}:</b> ${val}<br>`;
-                if (key.toLowerCase() === 'location') scannedLoc = val;
-            }
-        });
-        
-        tbody.innerHTML = htmlString;
-
-        if (scannedLoc && scannedLoc !== "0,0" && map !== null) {
-            const coords = scannedLoc.split(',');
-            if (coords.length === 2) {
-                const lat = parseFloat(coords[0].trim());
-                const lng = parseFloat(coords[1].trim());
-                if (!isNaN(lat) && !isNaN(lng)) {
-                    L.circleMarker([lat, lng], { radius: 6, fillColor: '#ffab00', color: "#fff", weight: 1.5, opacity: 1, fillOpacity: 1 })
-                      .addTo(markerLayer).bindPopup(`<div style="font-family: monospace; font-size: 11px; min-width: 200px;">${popupDetails}</div>`).openPopup();
-                    
-                    switchPage('overview');
-                    map.flyTo([lat, lng], 5); 
-                }
-            }
-        }
-    } catch (e) { 
-        clearInterval(loadInt); 
-        document.getElementById('ipTableBody').innerHTML = `<tr><td colspan='2' style='color:var(--danger-color);'>Intel query timeout.</td></tr>`; 
-    }
-}
-
-async function loadParsedData(command, colSpan, btn) {
-    if(btn) btn.disabled = true;
-    const tbody = document.getElementById(`${command}TableBody`);
-    tbody.innerHTML = `<tr><td colspan="${colSpan}" class="empty-state">Querying OS endpoint...</td></tr>`;
-    try {
-        const res = await fetch(`/api/${command}`);
-        const data = await res.json();
-        if (data.error) throw new Error(data.error);
-        const lines = data.result.split('\n');
-        
-        let htmlString = "";
-
-        if (command === 'wifipass') {
-            for(let i=2; i<lines.length; i++) {
-                if(!lines[i].trim()) continue;
-                const parts = lines[i].split('|');
-                if(parts.length === 2) {
-                    let s0 = DOMPurify.sanitize(parts[0].trim());
-                    let s1 = DOMPurify.sanitize(parts[1].trim());
-                    htmlString += `<tr><td><strong>${s0}</strong></td><td><span style="color:var(--status-success); font-weight:bold;">${s1}</span></td></tr>`;
-                }
-            }
-        } 
-        else if (command === 'lports') {
-            lines.forEach(line => {
-                line = line.trim();
-                if(!line) return;
-                const parts = line.split(/\s+/);
-                if(parts.length >= 4) {
-                    let s0 = DOMPurify.sanitize(parts[0]);
-                    let s1 = DOMPurify.sanitize(parts[1]);
-                    let s2 = DOMPurify.sanitize(parts[2]);
-                    let s3 = DOMPurify.sanitize(parts[3]);
-                    let s4 = parts.length >= 5 ? DOMPurify.sanitize(parts[4]) : "-";
-                    htmlString += `<tr><td><span class="badge tcp">${s0}</span></td><td>${s1}</td><td>${s2}</td><td><span class="badge run">${s3}</span></td><td>${s4}</td></tr>`;
-                }
-            });
-        }
-        else if (command === 'tasks') {
-            for(let i=2; i<lines.length; i++) {
-                const line = lines[i].trim();
-                if(!line) continue;
-                const parts = line.split(/\s+/);
-                if(parts.length >= 3) {
-                    let s0 = DOMPurify.sanitize(parts[0]);
-                    let s1 = DOMPurify.sanitize(parts[1]);
-                    let sRest = DOMPurify.sanitize(parts.slice(2).join(' '));
-                    htmlString += `<tr><td><span class="badge run">${s0}</span></td><td><strong>${s1}</strong></td><td>${sRest}</td></tr>`;
-                }
-            }
-        }
-        else if (command === 'firewall') {
-            lines.forEach(line => {
-                if(!line.trim() || line.includes('---') || line.includes('Ok.') || line.includes('Tamam.')) return;
-                const parts = line.split(':');
-                if(parts.length >= 2) {
-                    let s0 = DOMPurify.sanitize(parts[0].trim());
-                    let sRest = DOMPurify.sanitize(parts.slice(1).join(':').trim());
-                    htmlString += `<tr><td style="color: var(--text-muted);">${s0}</td><td><strong>${sRest}</strong></td></tr>`;
-                }
-                else {
-                    let sLine = DOMPurify.sanitize(line.trim());
-                    htmlString += `<tr><td colspan="2" style="background-color: rgba(255,255,255,0.01); color: var(--primary-color); font-weight:bold;">${sLine}</td></tr>`;
-                }
-            });
-        }
-        
-        tbody.innerHTML = htmlString;
-        
-    } catch (e) { 
-        tbody.innerHTML = `<tr><td colspan='${colSpan}' style='color:var(--danger-color);'>Endpoint deserialization failed.</td></tr>`; 
-    } finally {
-        if(btn) btn.disabled = false;
-    }
-}
-
-let trafficWs = null;
-let monPacketCount = 0;
-let isMonAutoScroll = true;
-
-function initWebSocket() {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/traffic`;
-    const statusBadge = document.getElementById('wsStatusBadge');
-    const consoleDiv = document.getElementById('monitorConsole');
-
-    trafficWs = new WebSocket(wsUrl);
-
-    trafficWs.onopen = () => {
-        statusBadge.innerText = "SOCKET ONLINE";
-        statusBadge.style.color = "var(--status-success)";
-        statusBadge.style.background = "rgba(16, 185, 129, 0.1)";
+/* ================= map ================= */
+function initMap() {
+    const WORLD = L.latLngBounds([[-85, -180], [85, 180]]);
+    map = L.map('worldMap', { zoomControl: true, zoomSnap: 0.25, zoomDelta: 0.5, maxBounds: WORLD, maxBoundsViscosity: 1.0, worldCopyJump: false }).setView([25, 10], 2);
+    layer = L.layerGroup().addTo(map);
+    fetch('world.geojson').then(r => r.json()).then(d =>
+        L.geoJSON(d, { style: { color: '#2b3649', weight: 0.8, fillColor: '#18212f', fillOpacity: 1 } }).addTo(map));
+    const fit = () => {
+        if (!$('worldMap').clientWidth) return;               
+        map.invalidateSize({ animate: false });
+        const z = map.getBoundsZoom(WORLD, true);             
+        map.setMinZoom(z);
+        if (map.getZoom() < z) map.setZoom(z, { animate: false });
     };
-
-    trafficWs.onmessage = (event) => {
-        monPacketCount++;
-        document.getElementById('monPacketCount').innerText = monPacketCount + " Packets";
-
-        const data = event.data;
-
-        if (!data.includes("|")) {
-            const sysRow = document.createElement('div');
-            sysRow.style = "padding: 10px 15px; color: #9CA3AF; border-bottom: 1px solid rgba(255,255,255,0.02);";
-            sysRow.textContent = data;
-            consoleDiv.appendChild(sysRow);
-            return;
-        }
-
-        let timeMatch = data.match(/\[(.*?)\]/);
-        let time = timeMatch ? timeMatch[1] : "";
-        let direction = data.includes("OUTGOING") ? "OUTGOING" : (data.includes("INCOMING") ? "INCOMING" : "");
-        
-        let parts = data.split('|');
-        let ips = parts.length > 1 ? parts[1].split('->') : ["", ""];
-        let src = ips[0] ? ips[0].trim() : "";
-        let dst = ips[1] ? ips[1].trim() : "";
-        let proto = parts.length > 2 ? parts[2].trim() : "";
-
-        let dirColor = direction === "OUTGOING" ? "#F59E0B" : "#10B981";
-        let protoColor = "#9CA3AF";
-        if (proto === "TCP") protoColor = "#3B82F6";
-        else if (proto === "UDP") protoColor = "#F59E0B";
-        else if (proto === "ICMP") protoColor = "#10B981";
-        
-        let sTime = DOMPurify.sanitize(time);
-        let sDir = DOMPurify.sanitize(direction);
-        let sSrc = DOMPurify.sanitize(src);
-        let sDst = DOMPurify.sanitize(dst);
-        let sProto = DOMPurify.sanitize(proto);
-
-        const row = document.createElement('div');
-        row.style = "display: flex; padding: 8px 15px; border-bottom: 1px solid rgba(255,255,255,0.02); transition: 0.1s;";
-        row.onmouseover = () => row.style.backgroundColor = "rgba(255,255,255,0.04)";
-        row.onmouseout = () => row.style.backgroundColor = "transparent";
-
-        row.innerHTML = `
-            <div style="flex: 1; color: #6B7280;">${sTime}</div>
-            <div style="flex: 1; color: ${dirColor}; font-weight: bold;">${sDir}</div>
-            <div style="flex: 2; color: #E5E7EB;">${sSrc}</div>
-            <div style="flex: 2; color: #60A5FA;">${sDst}</div>
-            <div style="flex: 0.5; text-align: right; color: ${protoColor}; font-weight: bold;">
-                <span style="background-color: rgba(255,255,255,0.05); padding: 2px 6px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.1);">${sProto}</span>
-            </div>
-        `;
-
-        consoleDiv.appendChild(row);
-
-        if (consoleDiv.childElementCount > 500) {
-            consoleDiv.removeChild(consoleDiv.firstChild);
-        }
-
-        if (isMonAutoScroll) {
-            consoleDiv.scrollTop = consoleDiv.scrollHeight;
-        }
-    };
-
-    trafficWs.onclose = () => {
-        statusBadge.innerText = "SOCKET OFFLINE";
-        statusBadge.style.color = "var(--danger-color)";
-        statusBadge.style.background = "rgba(255, 86, 48, 0.1)";
-        setTimeout(initWebSocket, 3000);
-    };
-
-    consoleDiv.addEventListener('scroll', () => {
-        const isAtBottom = consoleDiv.scrollHeight - consoleDiv.scrollTop <= consoleDiv.clientHeight + 15;
-        isMonAutoScroll = isAtBottom;
-    });
+    fit();
+    let t; new ResizeObserver(() => { clearTimeout(t); t = setTimeout(fit, 120); }).observe($('worldMap'));
 }
 
-async function startWebMonitor() {
-    let rawIp = document.getElementById('monIpInput').value.trim();
-    if (!rawIp) {
-        alert("Please enter a target IP address.");
+function popupHtml(host, c, active) {
+    return `<b class="mono">${esc(host)}</b><br>${esc(cn(c.country))}${c.city ? ' · ' + esc(c.city) : ''}<br>${esc(c.org)}<br>` +
+        `<span class="muted">${active} active connection${active === 1 ? '' : 's'}</span><br>` +
+        `<button class="btn primary pop-detail" data-ip="${esc(host)}" style="margin-top:8px;padding:4px 12px">Details</button>`;
+}
+
+function syncMarker(host) {
+    if (!host || !map) return;
+    const list = [...live.values()].filter(c => c.rhost === host);
+    if (!list.length) { markers.get(host)?.remove(); markers.delete(host); return; }
+    const c = list.find(x => x.loc && x.loc !== '0,0');
+    if (!c) return;
+    const [la, lo] = c.loc.split(',').map(Number);
+    if (isNaN(la) || isNaN(lo)) return;
+    const active = list.filter(x => x.state !== 'CLOSED').length;
+    const est = list.some(x => x.state === 'ESTABLISHED');
+    const color = est ? '#34d399' : active ? '#fbbf24' : '#64748b';
+    let m = markers.get(host);
+    if (!m) { m = L.circleMarker([la, lo], { weight: 1.5, color: '#0a1019' }).addTo(layer); markers.set(host, m); }
+    m.setRadius(5 + Math.min(active, 8));
+    m.setStyle({ fillColor: color, fillOpacity: active ? 0.85 : 0.35 });
+    const html = popupHtml(host, c, active);
+    m.getPopup() ? m.setPopupContent(html) : m.bindPopup(html);
+}
+
+/* ================= IP lookup ================= */
+async function scanIp() {
+    const ip = $('scanIp').value.trim();
+    if (!ip) return;
+    $('scanResult').innerHTML = '<div class="empty">Scanning…</div>';
+    try {
+        const r = await fetch('/api/scan?ip=' + encodeURIComponent(ip)), d = await r.json();
+        if (!r.ok) { $('scanResult').innerHTML = `<div class="empty bad">${esc(d.error)}</div>`; return; }
+        const n = [...live.values()].filter(c => c.rhost === ip && c.state !== 'CLOSED').length;
+        $('scanResult').innerHTML = kv([['IP', d.ip], ['Country', cn(d.country)], ['City', d.city], ['Organization', d.org], ['Coordinates', d.loc], ['Postal code', d.postal], ['Time zone', d.timezone], ['Active connections', n]]) +
+            `<button class="btn pop-detail" data-ip="${esc(ip)}">Show connections</button>`;
+        const [la, lo] = (d.loc || '').split(',').map(Number);
+        if (!isNaN(la) && !isNaN(lo)) {
+            scanMarker?.remove();
+            scanMarker = L.circleMarker([la, lo], { radius: 9, color: '#fff', weight: 2, fillColor: '#a78bfa', fillOpacity: 1 }).addTo(layer)
+                .bindPopup(popupHtml(d.ip, { country: d.country, city: d.city, org: d.org }, n)).openPopup();
+            map.flyTo([la, lo], 5);
+        }
+    } catch { $('scanResult').innerHTML = '<div class="empty bad">Lookup request failed.</div>'; }
+}
+
+/* ================= jump to a connection from the map ================= */
+function showIp(host) {
+    const list = [...live.values()].filter(c => c.rhost === host);
+    const c = list.find(x => x.state !== 'CLOSED') || list[0];
+    if (!c) {
+        const h = [...hist.entries()].reverse().find(([, x]) => x.rhost === host);
+        if (!h) { $('status').textContent = 'No record found for this IP'; return; }
+        switchTab('history'); $('hfilter').value = host; reHist();
+        openDetail(h[1], hrows.get(h[0]), null);
         return;
     }
-    const ip = DOMPurify.sanitize(rawIp);
-
-    const btnStart = document.getElementById('btn-start-mon');
-    const btnStop = document.getElementById('btn-stop-mon');
-    const consoleDiv = document.getElementById('monitorConsole');
-
-    btnStart.disabled = true;
-    btnStart.innerText = "Capturing...";
-    btnStop.disabled = false;
-
-    consoleDiv.innerHTML += `<div style="color:var(--status-warning)">[SYS] Initializing packet capture for target: ${ip}...</div>`;
-
-    try {
-        await fetch(`/api/monitor/start?ip=${ip}`);
-        consoleDiv.innerHTML += `<div style="color:var(--status-success)">[SYS] BPF Filter applied. Streaming data...</div>`;
-    } catch (e) {
-        consoleDiv.innerHTML += `<div style="color:var(--danger-color)">[ERR] Failed to start capture engine.</div>`;
-        btnStart.disabled = false;
-        btnStart.innerText = "▶ Start Capture";
-    }
+    switchTab('connections');
+    $('filter').value = ''; $('stateFilter').value = ''; $('onlyFailed').checked = false; reLive();
+    const tr = lrows.get(c.key);
+    tr.scrollIntoView({ block: 'center' });
+    openDetail(c, tr, c.key);
 }
 
-async function stopWebMonitor() {
-    const btnStart = document.getElementById('btn-start-mon');
-    const btnStop = document.getElementById('btn-stop-mon');
-    
-    btnStop.disabled = true;
-    
-    try {
-        await fetch('/api/monitor/stop');
-        document.getElementById('monitorConsole').innerHTML += `<div style="color:var(--danger-color)">[SYS] Capture engine stopped by user.</div>`;
-    } finally {
-        btnStart.disabled = false;
-        btnStart.innerText = "▶ Start Capture";
-    }
+function showConn(key) {
+    const c = live.get(key);
+    if (!c) return;
+    switchTab('connections');
+    $('filter').value = ''; $('stateFilter').value = ''; reLive();
+    const tr = lrows.get(key);
+    tr.scrollIntoView({ block: 'center' });
+    openDetail(c, tr, key);
 }
 
-function clearMonitorConsole() {
-    document.getElementById('monitorConsole').innerHTML = "";
-    monPacketCount = 0;
-    document.getElementById('monPacketCount').innerText = "0 Packets";
+/* ================= activity feed ================= */
+function pushFeed(c, text, state) {
+    feed.unshift({ t: Date.now(), key: c.key, text, col: STATE_COL[state] || '#94a3b8' });
+    if (feed.length > 40) feed.pop();
+    renderFeed();
+}
+let feedTimer = null;
+function renderFeed() {
+    if (feedTimer) return;
+    feedTimer = setTimeout(() => {
+        feedTimer = null;
+        $('feed').innerHTML = feed.map(f => `<div class="feed-item" data-key="${esc(f.key)}"><i style="background:${f.col}"></i><div><div class="t">${clock(f.t)}</div><div class="m" title="${esc(f.text)}">${esc(f.text)}</div></div></div>`).join('') ||
+            '<div class="empty">No activity yet. Start monitoring.</div>';
+    }, 200);
 }
 
-async function loadRawTasks(btnElement) {
-    if(btnElement) btnElement.innerText = "Loading...";
-    try {
-        const response = await fetch('/api/tasks');
-        
-        const data = await response.json();
-        
-        if (data.error) {
-            throw new Error(data.error);
-        }
-
-        const rawText = data.result || "";
-        const container = document.getElementById('tasksContainer');
-        container.innerHTML = ''; 
-        
-        const blocks = rawText.split(/-{20,}/);
-        
-        blocks.forEach(block => {
-            const cleanBlock = block.trim();
-            if(cleanBlock === "") return;
-            
-            const div = document.createElement('div');
-            div.className = 'task-block'; 
-            div.style.borderBottom = '1px dashed #2D3136';
-            div.style.paddingBottom = '15px';
-            div.style.marginBottom = '15px';
-            
-            const pre = document.createElement('pre');
-            pre.style.margin = '0';
-            pre.style.fontFamily = "'Consolas', monospace";
-            pre.style.color = '#A3BE8C';
-            pre.style.whiteSpace = 'pre-wrap';
-            pre.style.wordBreak = 'break-all';
-            pre.style.fontSize = '13px';
-            
-            pre.innerHTML = DOMPurify.sanitize(cleanBlock);
-            
-            div.appendChild(pre);
-            container.appendChild(div);
-        });
-        
-    } catch (error) {
-        document.getElementById('tasksContainer').innerHTML = `<span style="color:#EF4444;">Error: ${error.message || error}</span>`;
-    }
-    if(btnElement) btnElement.innerText = "Refresh Tasks";
+/* ================= KPIs + charts ================= */
+function scheduleStats() {
+    if (statsTimer) return;
+    statsTimer = setTimeout(() => {
+        statsTimer = null;
+        const all = [...live.values()], act = all.filter(c => c.remote && c.state !== 'CLOSED');
+        $('kpiActive').textContent = act.length;
+        $('kpiEst').textContent = all.filter(c => c.state === 'ESTABLISHED').length;
+        $('kpiListen').textContent = all.filter(c => !c.remote).length;
+        $('kpiCountry').textContent = new Set(act.map(c => c.country).filter(Boolean)).size;
+        $('kpiIps').textContent = new Set(act.map(c => c.rhost)).size;
+        $('kpiFail').textContent = all.filter(c => c.geo === 'failed').length;
+        $('liveCount').textContent = all.length;
+        updateCharts();
+    }, 250);
 }
 
-function filterTaskBlocks() {
-    const filter = document.getElementById('taskSearchInput').value.toLowerCase();
-    const blocks = document.querySelectorAll('.task-block');
-    
-    blocks.forEach(block => {
-        if (block.innerText.toLowerCase().includes(filter)) {
-            block.style.display = "block";
-        } else {
-            block.style.display = "none";
-        }
+function initCharts() {
+    Chart.defaults.color = '#8794a8'; Chart.defaults.font.size = 10.5; Chart.defaults.font.family = 'Inter, system-ui, sans-serif';
+    Chart.defaults.borderColor = 'rgba(255,255,255,.06)';
+    const base = { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } } };
+    const bar = (id, color, axis) => new Chart($(id), { type: 'bar', data: { labels: [], datasets: [{ data: [], backgroundColor: color, borderRadius: 3, maxBarThickness: 22 }] },
+        options: { ...base, indexAxis: axis, scales: { [axis === 'y' ? 'x' : 'y']: { beginAtZero: true, ticks: { precision: 0 } } } } });
+    CH.country = bar('chCountry', '#22d3ee', 'y');
+    CH.proc = bar('chProc', '#a78bfa', 'x');
+    CH.state = new Chart($('chState'), { type: 'doughnut', data: { labels: [], datasets: [{ data: [], backgroundColor: [], borderWidth: 0 }] },
+        options: { ...base, cutout: '62%', plugins: { legend: { display: true, position: 'right', labels: { boxWidth: 8, boxHeight: 8 } } } } });
+    CH.time = new Chart($('chTime'), { type: 'line', data: { labels: [], datasets: [
+        { label: 'Active', data: [], borderColor: '#60a5fa', backgroundColor: 'rgba(96,165,250,.14)', fill: true, tension: .3, pointRadius: 0, borderWidth: 1.8 },
+        { label: 'Established', data: [], borderColor: '#34d399', tension: .3, pointRadius: 0, borderWidth: 1.8 }] },
+        options: { ...base, scales: { x: { display: false }, y: { beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { display: true, labels: { boxWidth: 8, boxHeight: 8 } } } } });
+    CH.pps = new Chart($('chPps'), { type: 'line', data: { labels: [], datasets: [{ data: [], borderColor: '#22d3ee', backgroundColor: 'rgba(34,211,238,.14)', fill: true, tension: .25, pointRadius: 0, borderWidth: 1.8 }] },
+        options: { ...base, scales: { x: { display: false }, y: { beginAtZero: true, ticks: { precision: 0 } } } } });
+
+    setInterval(() => {
+        if (!running) return;
+        const act = [...live.values()].filter(c => c.remote && c.state !== 'CLOSED'), d = CH.time.data;
+        d.labels.push(clock(Date.now()));
+        d.datasets[0].data.push(act.length);
+        d.datasets[1].data.push(act.filter(c => c.state === 'ESTABLISHED').length);
+        if (d.labels.length > 120) { d.labels.shift(); d.datasets.forEach(s => s.data.shift()); }
+        CH.time.update('none');
+    }, 2000);
+}
+
+function setChart(ch, labels, data, colors) {
+    ch.data.labels = labels; ch.data.datasets[0].data = data;
+    if (colors) ch.data.datasets[0].backgroundColor = colors;
+    ch.update('none');
+}
+
+function updateCharts() {
+    if (!CH.country) return;
+    const all = [...live.values()], act = all.filter(c => c.remote && c.state !== 'CLOSED');
+    const top = (arr, f, n) => { const m = new Map(); arr.forEach(c => { const k = f(c); if (k) m.set(k, (m.get(k) || 0) + 1); }); return [...m].sort((a, b) => b[1] - a[1]).slice(0, n); };
+    const co = top(act, c => c.geo === 'ok' ? c.country : null, 8);
+    setChart(CH.country, co.map(x => cn(x[0])), co.map(x => x[1]));
+    const st = top(all, c => c.state, 12);
+    setChart(CH.state, st.map(x => x[0]), st.map(x => x[1]), st.map(x => STATE_COL[x[0]] || '#94a3b8'));
+    const pr = top(act, c => c.proc?.name, 7);
+    setChart(CH.proc, pr.map(x => x[0]), pr.map(x => x[1]));
+}
+
+/* ================= filters, sorting, export ================= */
+function reLive() { live.forEach((c, k) => { lrows.get(k).style.display = matchLive(c) ? '' : 'none'; }); }
+function reHist() { hist.forEach((c, id) => { hrows.get(id).style.display = matchHist(c) ? '' : 'none'; }); }
+
+function applySort(kind) {
+    const s = sortSt[kind];
+    if (!s.k) return;
+    const [data, rws, body] = kind === 'live' ? [live, lrows, $('tbody')] : [hist, hrows, $('hbody')];
+    const frag = document.createDocumentFragment();
+    [...data.entries()].sort((a, b) => s.d * cmp(SORT[s.k](a[1]), SORT[s.k](b[1]))).forEach(([k]) => frag.append(rws.get(k)));
+    body.append(frag);
+}
+const schedSort = k => { if (sortTimers[k]) return; sortTimers[k] = setTimeout(() => { sortTimers[k] = null; applySort(k); }, 300); };
+
+function initSort(tableId, kind) {
+    const t = $(tableId);
+    if (!t) return;
+    const ths = t.querySelectorAll('th[data-sort]');
+    ths.forEach(th => th.onclick = () => {
+        const s = sortSt[kind];
+        s.d = s.k === th.dataset.sort ? -s.d : 1; s.k = th.dataset.sort;
+        ths.forEach(x => x.classList.remove('asc', 'desc'));
+        th.classList.add(s.d === 1 ? 'asc' : 'desc');
+        applySort(kind);
     });
 }
 
-window.addEventListener('DOMContentLoaded', initWebSocket);
-
-let curlparserRequests = [];
-let activeReqId = null;
-
-function toggleCurlModal(show) {
-    document.getElementById('curlModal').style.display = show ? 'flex' : 'none';
-    if(show) {
-        document.getElementById('curlInput').value = '';
-        document.getElementById('curlInput').focus();
-    }
+function exportCsv(data, name) {
+    const head = ['state', 'protocol', 'local', 'remote', 'country', 'city', 'organization', 'pid', 'process', 'command_line', 'first_seen', 'last_change', 'closed'];
+    const q = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+    const iso = ms => ms ? new Date(ms).toISOString() : '';
+    const lines = [...data.values()].map(c => [c.state, c.proto, c.local, c.remote, c.country, c.city, c.org, c.pid, c.proc?.name, c.proc?.cmd, iso(c.first), iso(c.changed), iso(c.closed)].map(q).join(','));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([head.join(',') + '\n' + lines.join('\n')], { type: 'text/csv' }));
+    a.download = name; a.click();
+    URL.revokeObjectURL(a.href);
 }
 
-async function parseCurlAndAdd() {
-    const rawCurl = document.getElementById('curlInput').value.trim();
-    if (!rawCurl) return;
+/* ================= live websocket ================= */
+function setRunning(r) {
+    running = r;
+    $('scanBtn').textContent = r ? 'Stop Monitoring' : 'Start Monitoring';
+    $('scanBtn').className = 'btn ' + (r ? 'danger' : 'primary');
+    $('status').textContent = r ? 'Live' : 'Idle';
+    $('statusPill').className = 'pill' + (r ? ' live' : '');
+}
 
-    let cleanStr = rawCurl
-        .replace(/(?:\\|\^)\s*[\n\r]+/g, ' ')
-        .replace(/[\n\r]+/g, ' ')
-        .replace(/\$'/g, "'")
-        .replace(/\^"/g, '"')
-        .replace(/\^/g, ''); 
-    let tokens = [];
-    let current = "";
-    let quoteChar = null;
-    let escapeNext = false;
-
-    for (let i = 0; i < cleanStr.length; i++) {
-        let char = cleanStr[i];
-
-        if (escapeNext) {
-            current += char;
-            escapeNext = false;
-            continue;
+function connectLive() {
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/live');
+    ws.onmessage = e => {
+        const m = JSON.parse(e.data);
+        if (m.type === 'snapshot') {
+            if (m.stats) setIpStats(m.stats);
+            clearLive(); clearHist();
+            (m.conns || []).sort((a, b) => a.first - b.first).forEach(c => upsert(c, false, true));
+            (m.history || []).forEach(addHist);
+            setRunning(m.running);
         }
-
-        if (char === '\\') {
-            escapeNext = true;
-            continue;
-        }
-
-        if (quoteChar) {
-            if (char === quoteChar) {
-                quoteChar = null; 
-            } else {
-                current += char;  
-            }
-            continue;
-        }
-
-        if (char === '"' || char === "'") {
-            quoteChar = char;
-            continue;
-        }
-
-        if (/\s/.test(char)) {
-            if (current.length > 0) {
-                tokens.push(current);
-                current = "";
-            }
-            continue;
-        }
-
-        current += char;
-    }
-    if (current.length > 0) tokens.push(current);
-
-    let method = "GET";
-    let url = "";
-    let headers = {};
-    let body = "";
-
-    for (let i = 0; i < tokens.length; i++) {
-        let t = tokens[i];
-        
-        if (t.toLowerCase() === 'curl' || t.toLowerCase() === 'curl.exe') continue;
-
-        if (t === '-H' || t === '--header') {
-            let headerRaw = tokens[++i];
-            if (headerRaw) {
-                let idx = headerRaw.indexOf(':');
-                if (idx > -1) {
-                    headers[headerRaw.substring(0, idx).trim()] = headerRaw.substring(idx + 1).trim();
-                }
-            }
-            continue;
-        }
-
-        if (t === '-X' || t === '--request') {
-            if (tokens[i+1]) {
-                method = tokens[++i].toUpperCase();
-            }
-            continue;
-        }
-
-        if (t === '-d' || t === '--data' || t === '--data-raw' || t === '--data-binary' || t === '--data-urlencode') {
-            if (tokens[i+1]) {
-                body = tokens[++i];
-                if (method === "GET") method = "POST";
-            }
-            continue;
-        }
-
-        if (t === '--url') {
-            if (tokens[i+1]) {
-                url = tokens[++i];
-            }
-            continue;
-        }
-
-        if (t.startsWith('-')) {
-            const argsToSkip = ['-A', '--user-agent', '-e', '--referer', '-b', '--cookie', '-o', '--output', '-m', '--max-time'];
-            if (argsToSkip.includes(t)) i++;  
-            continue;
-        }
-
-        if (!url && (t.startsWith('http') || t.includes('://'))) {
-            url = t;
-        }
-    }
-
-    let domain = "Unknown Domain";
-    let path = "/";
-    try {
-        const parsedUrl = new URL(url);
-        domain = parsedUrl.hostname;
-        path = parsedUrl.pathname + parsedUrl.search;
-    } catch (e) {
-        if (url) domain = url;
-    }
-
-    const newReq = {
-        id: Date.now().toString(),
-        method,
-        url,
-        domain,
-        path,
-        headers,
-        body: formatIfJson(body)
+        else if (m.type === 'add') upsert(m.conn);
+        else if (m.type === 'update') upsert(m.conn, true);
+        else if (m.type === 'remove') drop(m.key);
+        else if (m.type === 'history') addHist(m.conn);
+        else if (m.type === 'stats') setIpStats(m);
     };
-
-    fetch('/api/curlparser/add', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newReq)
-    }).catch(err => console.error("Save error:", err));
-
-    curlparserRequests.unshift(newReq);
-    toggleCurlModal(false);
-    rendercurlparserSidebar();
-    
-    selectcurlparserRequest(newReq.id);
+    ws.onclose = () => { $('status').textContent = 'Disconnected, retrying…'; $('statusPill').className = 'pill down'; setTimeout(connectLive, 2000); };
 }
 
-function rendercurlparserSidebar() {
-    const sidebar = document.getElementById('curlparserSidebar');
-    sidebar.innerHTML = "";
+/* ================= traffic capture ================= */
+let capturing = false, capIp = '', pktQ = [], pktCount = 0, rate = 0, lastPkt = 0, totalPk = 0, outPk = 0, inPk = 0;
 
-    if (curlparserRequests.length === 0) {
-        sidebar.innerHTML = '<div class="empty-state">No requests yet. Add a new cURL.</div>';
-        return;
-    }
-
-    curlparserRequests.forEach(req => {
-        let methodColor = req.method === "GET" ? "#10B981" : (req.method === "POST" ? "#3B82F6" : (req.method === "DELETE" ? "#EF4444" : "#F59E0B"));
-        let isActive = req.id === activeReqId;
-
-        const item = document.createElement('div');
-        item.style = `padding: 12px; border-bottom: 1px solid #2D3136; cursor: pointer; transition: 0.1s; background: ${isActive ? 'rgba(59,130,246,0.1)' : 'transparent'}; border-left: 3px solid ${isActive ? '#3B82F6' : 'transparent'};`;
-        item.onclick = () => selectcurlparserRequest(req.id);
-        
-        item.innerHTML = `
-            <div style="display:flex; justify-content:space-between; margin-bottom: 4px;">
-                <span style="color: ${methodColor}; font-weight: 800; font-size: 11px; letter-spacing: 0.5px;">${req.method}</span>
-                <span style="color: #9CA3AF; font-size: 10px; text-transform: uppercase;">${DOMPurify.sanitize(req.domain)}</span>
-            </div>
-            <div style="font-size: 12px; color: ${isActive ? '#FFF' : '#D1D5DB'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: monospace;">${DOMPurify.sanitize(req.path)}</div>
-        `;
-        sidebar.appendChild(item);
-    });
+function setCapture(isOn, ip) {
+    if (isOn !== capturing || ip !== capIp) pktQ.push({ sys: isOn ? `[SYS] Capture started for ${ip}` : '[SYS] Capture stopped' });
+    capturing = isOn; capIp = ip;
+    $('monStart').disabled = false;
+    $('monStop').disabled = !isOn;
+    chip();
 }
 
-function selectcurlparserRequest(id) {
-    activeReqId = id;
-    const req = curlparserRequests.find(r => r.id === id);
-    if (!req) return;
-
-    document.getElementById('reqMethod').value = req.method;
-    document.getElementById('reqUrl').value = req.url;
-    
-    let headerText = "";
-    for (const [key, value] of Object.entries(req.headers)) {
-        headerText += `${key}: ${value}\n`;
+function chip() {
+    let t = 'Capture off', cls = '';
+    if (capturing) {
+        if (Date.now() - lastPkt < 3000) { t = `Traffic detected · ${rate} pkt/s`; cls = 'on'; }
+        else { t = 'No traffic'; cls = 'idle'; }
     }
-    
-    document.getElementById('reqHeaders').value = headerText.trim();
-    document.getElementById('reqBody').value = req.body ? formatIfJson(req.body) : ""; 
-
-    document.getElementById('resHeaders').value = "";
-    document.getElementById('resBody').value = "";
-    document.getElementById('resStatus').innerText = "Ready to Send";
-    document.getElementById('resStatus').style.background = "rgba(255,255,255,0.05)";
-    document.getElementById('resStatus').style.color = "#9CA3AF";
-
-    rendercurlparserSidebar();
+    $('trafChip').textContent = t; $('trafChip').className = 'chip ' + cls;
+    $('trafDot').className = 'dot ' + cls;
+    $('tileStatus').textContent = capturing ? (cls === 'on' ? 'Traffic detected' : 'No traffic') : 'Off';
+    $('tileRate').textContent = rate;
+    $('tileTotal').textContent = totalPk;
+    $('tileDir').textContent = outPk + ' / ' + inPk;
 }
 
-async function sendcurlparserRequest() {
-    if (!activeReqId) return;
-
-    const btn = document.getElementById('sendReqBtn');
-    const statusBadge = document.getElementById('resStatus');
-    
-    btn.disabled = true;
-    btn.innerText = "Processing...";
-    statusBadge.innerText = "Waiting...";
-    
-    const method = document.getElementById('reqMethod').value;
-    const url = document.getElementById('reqUrl').value;
-    const bodyStr = document.getElementById('reqBody').value;
-    
-    let headersObj = {};
-    const headersStr = document.getElementById('reqHeaders').value.trim();
-    if (headersStr) {
-        const lines = headersStr.split('\n');
-        for (let line of lines) {
-            const idx = line.indexOf(':');
-            if (idx > 0) {
-                const k = line.substring(0, idx).trim();
-                const v = line.substring(idx + 1).trim();
-                if (k) headersObj[k] = v;
-            }
-        }
-    }
-
-    try {
-        const res = await fetch('/api/curlparser/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ method, url, headers: headersObj, body: bodyStr })
-        });
-        
-        const data = await res.json();
-        if (data.error) throw new Error(data.error);
-
-        const code = data.status_code;
-        statusBadge.innerText = `${code} ${data.status_text || ''}`;
-        statusBadge.style.background = (code >= 200 && code < 300) ? "rgba(16, 185, 129, 0.1)" : "rgba(239, 68, 68, 0.1)";
-        statusBadge.style.color = (code >= 200 && code < 300) ? "#10B981" : "#EF4444";
-
-        let resHeaderText = "";
-        if (data.headers) {
-            for (let [k, v] of Object.entries(data.headers)) {
-                let val = Array.isArray(v) ? v.join('; ') : v;
-                resHeaderText += `${k}: ${val}\n`;
-            }
-        }
-        document.getElementById('resHeaders').value = resHeaderText.trim();
-        
-        document.getElementById('resBody').value = formatIfJson(data.body);
-
-    } catch (err) {
-        statusBadge.innerText = "Connection Failed";
-        statusBadge.style.background = "rgba(239, 68, 68, 0.1)";
-        statusBadge.style.color = "#EF4444";
-        document.getElementById('resBody').value = "[SYS ERROR] " + err.message;
-        document.getElementById('resHeaders').value = "";
-    } finally {
-        btn.disabled = false;
-        btn.innerText = "Send";
-    }
+const PKT = /^\[(.*?)\]\s+(\S+)\s+\|\s+(.*?)\s+->\s+(.*?)\s+\|\s+(\S+)/;
+function pktHTML(p) {
+    if (p.sys) return `<div class="pkt sys">${esc(p.sys)}</div>`;
+    const out = p.dir === 'OUTGOING';
+    return `<div class="pkt"><div>${esc(p.t)}</div><div class="${out ? 'out' : 'in'}">${out ? 'OUTGOING' : 'INCOMING'}</div><div>${esc(p.src)}</div><div>${esc(p.dst)}</div><div>${esc(p.proto)}</div></div>`;
 }
 
-function formatIfJson(text) {
-    if (!text) return "";
-    try {
-        return JSON.stringify(JSON.parse(text), null, 2);
-    } catch (e) {
-        return text;
-    }
+function connectTraffic() {
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/traffic');
+    ws.onmessage = e => {
+        const d = e.data;
+        if (d[0] === '{') { const s = JSON.parse(d); setCapture(s.running, s.ip); return; }
+        const m = PKT.exec(d);
+        if (!m) { pktQ.push({ sys: d }); return; }
+        pktQ.push({ t: m[1], dir: m[2], src: m[3], dst: m[4], proto: m[5] });
+        pktCount++; totalPk++; lastPkt = Date.now();
+        m[2] === 'OUTGOING' ? outPk++ : inPk++;
+    };
+    ws.onclose = () => setTimeout(connectTraffic, 2000);
 }
 
-async function loadcurlparserRequests() {
-    try {
-        const res = await fetch('/api/curlparser/requests');
-        const data = await res.json();
-        if (data) {
-            curlparserRequests = data;
-            rendercurlparserSidebar();
-        }
-    } catch (e) {
-        console.error("Failed to load requests:", e);
+async function startCapture(ip) {
+    ip = (ip || $('monIp').value).trim();
+    if (!ip) return;
+    $('monIp').value = ip;
+    $('monStart').disabled = true;
+    const r = await post('/api/monitor/start?ip=' + encodeURIComponent(ip));
+    if (!r.ok) { pktQ.push({ sys: '[ERR] ' + ((await r.json()).error || 'could not start capture') }); $('monStart').disabled = false; }
+}
+
+setInterval(() => {
+    if (!pktQ.length) return;
+    const box = $('console'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+    box.insertAdjacentHTML('beforeend', pktQ.splice(0).map(pktHTML).join(''));
+    while (box.childElementCount > 500) box.firstChild.remove();
+    if (atBottom) box.scrollTop = box.scrollHeight;
+}, 250);
+
+setInterval(() => {
+    rate = pktCount; pktCount = 0; chip();
+    if (CH.pps) {
+        const d = CH.pps.data;
+        d.labels.push(clock(Date.now())); d.datasets[0].data.push(rate);
+        if (d.labels.length > 90) { d.labels.shift(); d.datasets[0].data.shift(); }
+        CH.pps.update('none');
     }
+    $('clock').textContent = new Date().toLocaleString('en-GB');
+}, 1000);
+
+/* ================= tabs + init ================= */
+function switchTab(name) {
+    $$('#tabs [data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
+    $('pageTitle').textContent = TITLES[name][0];
+    $('pageSub').textContent = TITLES[name][1];
+    if (name === 'dashboard' && map) setTimeout(() => map.invalidateSize(), 30);
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-    loadcurlparserRequests();
+    $$('#tabs [data-tab]').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+    on('scanBtn', 'onclick', () => post('/api/live/' + (running ? 'stop' : 'start')));
+    on('clearLive', 'onclick', () => post('/api/live/clear?scope=live'));
+    on('clearHist', 'onclick', () => post('/api/live/clear?scope=history'));
+    on('exportLive', 'onclick', () => exportCsv(live, 'bytar-connections.csv'));
+    on('exportHist', 'onclick', () => exportCsv(hist, 'bytar-history.csv'));
+    on('scanIpBtn', 'onclick', scanIp);
+    on('scanIp', 'onkeydown', e => { if (e.key === 'Enter') scanIp(); });
+    on('monStart', 'onclick', () => startCapture());
+    on('monIp', 'onkeydown', e => { if (e.key === 'Enter') startCapture(); });
+    on('monStop', 'onclick', () => post('/api/monitor/stop'));
+    on('monClear', 'onclick', () => { $('console').innerHTML = ''; totalPk = outPk = inPk = 0; chip(); });
+    on('drawerClose', 'onclick', () => $('drawer').classList.remove('open'));
+    on('filter', 'oninput', reLive); on('stateFilter', 'onchange', reLive);
+    on('showListen', 'onchange', reLive); on('onlyFailed', 'onchange', reLive);
+    on('hfilter', 'oninput', reHist);
+    addEventListener('keydown', e => { if (e.key === 'Escape') $('drawer').classList.remove('open'); });
+
+    document.addEventListener('click', e => {
+        const b = e.target.closest('.pop-detail'); if (b) { showIp(b.dataset.ip); return; }
+        const f = e.target.closest('.feed-item'); if (f) showConn(f.dataset.key);
+    }, true);
+
+    safe('sorting', () => { initSort('liveTable', 'live'); initSort('histTable', 'hist'); });
+    safe('map', initMap);
+    safe('charts', initCharts);
+    safe('live socket', connectLive);
+    safe('traffic socket', connectTraffic);
+    chip();
 });
+
+function setIpStats(s) {
+    $('kpiScanned').textContent = s.scanned;
+    $('kpiScannedSub').textContent = `${s.requests_today} requests today · ${s.cache_hits} cache hits`;
+    $('kpiScanned').parentElement.title = `Total ipinfo requests: ${s.requests_total} (failed: ${s.requests_failed}). Unique IPs cached: ${s.scanned + s.failed_ips}.`;
+}

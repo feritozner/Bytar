@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -136,7 +137,6 @@ func MonitorTraffic(ctx context.Context, handle *pcap.Handle, localIP, targetIP 
 }
 
 func RunMonitor(ctx context.Context, targetIP string) {
-
 	fmt.Println("Press CTRL+C to stop monitoring.")
 	fmt.Printf("%sMonitoring traffic to/from IP: %s%s\n", ui.Cyan, targetIP, ui.Reset)
 	fmt.Printf("%s%s%s\n", ui.Cyan, strings.Repeat("━", 100), ui.Reset)
@@ -149,12 +149,24 @@ func RunMonitor(ctx context.Context, targetIP string) {
 		return
 	}
 
+	var handles []*pcap.Handle
 	for _, device := range devices {
-		handle, err := pcap.OpenLive(device.Name, 1600, true, pcap.BlockForever)
+		handle, err := pcap.OpenLive(device.Name, 1600, true, 250*time.Millisecond)
 		if err == nil {
+			handles = append(handles, handle)
 			go MonitorTraffic(ctx, handle, device.Name, targetIP)
+		}
+	}
+	if len(handles) == 0 {
+		select {
+		case LiveTrafficChan <- "[SYS] No network interface could be opened (is Npcap installed? Run as administrator).":
+		default:
 		}
 	}
 
 	<-ctx.Done()
+	time.Sleep(500 * time.Millisecond)
+	for _, h := range handles {
+		h.Close()
+	}
 }

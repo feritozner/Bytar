@@ -1,15 +1,14 @@
 package api
 
 import (
-	"bytar/internal/curlparser"
 	"bytar/internal/network"
-	"bytar/internal/sysinfo"
 	"bytar/internal/ui"
 	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"sync"
 
@@ -19,52 +18,119 @@ import (
 //go:embed web
 var webFiles embed.FS
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-		if origin == "http://127.0.0.1:9001" || origin == "http://localhost:9001" {
-			return true
+func allowedOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	return o == "" || o == "http://127.0.0.1:9001" || o == "http://localhost:9001"
+}
+
+var upgrader = websocket.Upgrader{CheckOrigin: allowedOrigin}
+
+type hub struct {
+	mu      sync.Mutex
+	clients map[*websocket.Conn]bool
+}
+
+func newHub() *hub { return &hub{clients: map[*websocket.Conn]bool{}} }
+
+func (h *hub) send(msg []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.clients {
+		if c.WriteMessage(websocket.TextMessage, msg) != nil {
+			c.Close()
+			delete(h.clients, c)
 		}
-		return false
-	},
+	}
+}
+
+// serve upgrades the connection and sends a first message (current state) before registering it.
+func (h *hub) serve(first func() []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if ws.WriteMessage(websocket.TextMessage, first()) != nil {
+			ws.Close()
+			return
+		}
+		h.clients[ws] = true
+	}
 }
 
 var (
-	LiveTrafficChan = make(chan string, 1000)
-	clients         = make(map[*websocket.Conn]bool)
-	clientsMutex    sync.Mutex
+	liveHub    = newHub()
+	trafficHub = newHub()
+
+	monMu     sync.Mutex
+	monCancel context.CancelFunc
+	monIP     string
 )
 
 func init() {
-	go broadcastTraffic()
-}
-
-func broadcastTraffic() {
-	for {
-
-		msg := <-network.LiveTrafficChan
-
-		clientsMutex.Lock()
-		for client := range clients {
-			err := client.WriteMessage(websocket.TextMessage, []byte(msg))
-			if err != nil {
-				client.Close()
-				delete(clients, client)
-			}
+	go func() {
+		for m := range network.Live.Events {
+			liveHub.send(m)
 		}
-		clientsMutex.Unlock()
+	}()
+	go func() {
+		for m := range network.LiveTrafficChan {
+			trafficHub.send([]byte(m))
+		}
+	}()
+}
+
+func monStatusLocked() []byte {
+	b, _ := json.Marshal(map[string]any{"type": "status", "running": monCancel != nil, "ip": monIP})
+	return b
+}
+
+func post(f func(r *http.Request) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !allowedOrigin(r) {
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := f(r); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		w.Write([]byte(`{"ok":true}`))
 	}
 }
 
-func serveWsMonitor(w http.ResponseWriter, r *http.Request) {
-	ws, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		return
+func startMonitor(r *http.Request) error {
+	ip := r.URL.Query().Get("ip")
+	if net.ParseIP(ip) == nil {
+		return fmt.Errorf("invalid IP address")
 	}
+	monMu.Lock()
+	if monCancel != nil {
+		monCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	monCancel, monIP = cancel, ip
+	go network.RunMonitor(ctx, ip)
+	status := monStatusLocked()
+	monMu.Unlock()
+	trafficHub.send(status)
+	return nil
+}
 
-	clientsMutex.Lock()
-	clients[ws] = true
-	clientsMutex.Unlock()
+func stopMonitor(r *http.Request) error {
+	monMu.Lock()
+	if monCancel != nil {
+		monCancel()
+	}
+	monCancel, monIP = nil, ""
+	status := monStatusLocked()
+	monMu.Unlock()
+	trafficHub.send(status)
+	return nil
 }
 
 func StartWebServer(port string) {
@@ -76,88 +142,40 @@ func StartWebServer(port string) {
 
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServer(http.FS(subFS)))
-	mux.HandleFunc("/api/connections", serveConnections)
-	mux.HandleFunc("/api/firewall", serveTextCommand(sysinfo.GetFirewallStatus))
-	mux.HandleFunc("/api/tasks", serveTextCommand(sysinfo.GetRunningProcesses))
-	mux.HandleFunc("/api/wifipass", serveTextCommand(sysinfo.GetWifiPasswords))
-	mux.HandleFunc("/api/lports", serveTextCommand(network.GetListeningPorts))
-	mux.HandleFunc("/api/scan", serveScanIP)
-	mux.HandleFunc("/ws/traffic", serveWsMonitor)
-	mux.HandleFunc("/api/monitor/start", serveStartMonitor)
-	mux.HandleFunc("/api/monitor/stop", serveStopMonitor)
-	mux.HandleFunc("/api/curlparser/requests", curlparser.HandleGetcurlparserRequests)
-	mux.HandleFunc("/api/curlparser/add", curlparser.HandleAddcurlparserRequest)
-	mux.HandleFunc("/api/curlparser/send", curlparser.HandleSendcurlparserRequest)
+	mux.HandleFunc("/ws/live", liveHub.serve(network.Live.SnapshotJSON))
+	mux.HandleFunc("/ws/traffic", trafficHub.serve(func() []byte {
+		monMu.Lock()
+		defer monMu.Unlock()
+		return monStatusLocked()
+	}))
+	mux.HandleFunc("/api/live/start", post(func(*http.Request) error { network.Live.Start(); return nil }))
+	mux.HandleFunc("/api/live/stop", post(func(*http.Request) error { network.Live.Stop(); return nil }))
+	mux.HandleFunc("/api/live/clear", post(func(r *http.Request) error {
+		network.Live.Clear(r.URL.Query().Get("scope"))
+		return nil
+	}))
+	mux.HandleFunc("/api/scan", serveScan)
+	mux.HandleFunc("/api/monitor/start", post(startMonitor))
+	mux.HandleFunc("/api/monitor/stop", post(stopMonitor))
 
 	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
 		fmt.Printf("\n%s[-] Web server stopped: %v%s\n", ui.Red, err, ui.Reset)
 	}
 }
 
-func serveTextCommand(cmdFunc func() (string, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		result, err := cmdFunc()
-		if err != nil {
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]string{"result": result})
-	}
-}
-
-func serveConnections(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	conns, err := network.GetEstablishedConnections()
-	if err != nil {
-		json.NewEncoder(w).Encode(map[string]string{"error": "Failed to get connections"})
-		return
-	}
-	json.NewEncoder(w).Encode(conns)
-}
-
-func serveScanIP(w http.ResponseWriter, r *http.Request) {
+func serveScan(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	ip := r.URL.Query().Get("ip")
-	if ip == "" {
-		json.NewEncoder(w).Encode(map[string]string{"error": "IP address is required"})
+	if net.ParseIP(ip) == nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "Invalid IP address"})
 		return
 	}
-	result, err := network.ScanIPFormatted(ip)
-	if err != nil {
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	info, err := network.GetIPInfo(ip)
+	if err != nil || info == nil || info.Country == "" {
+		w.WriteHeader(http.StatusBadGateway)
+		json.NewEncoder(w).Encode(map[string]string{"error": "Lookup failed (private or reserved address?)"})
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]string{"result": result})
-}
-
-var monitorCancel context.CancelFunc
-
-func serveStartMonitor(w http.ResponseWriter, r *http.Request) {
-	ip := r.URL.Query().Get("ip")
-	if ip == "" {
-		http.Error(w, `{"error": "IP address is required"}`, http.StatusBadRequest)
-		return
-	}
-
-	if monitorCancel != nil {
-		monitorCancel()
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	monitorCancel = cancel
-
-	go network.RunMonitor(ctx, ip)
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"status": "monitoring_started", "ip": "` + ip + `"}`))
-}
-
-func serveStopMonitor(w http.ResponseWriter, r *http.Request) {
-	if monitorCancel != nil {
-		monitorCancel()
-		monitorCancel = nil
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"status": "monitoring_stopped"}`))
+	json.NewEncoder(w).Encode(info)
 }

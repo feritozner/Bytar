@@ -3,290 +3,184 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Bytar Analytics - Dashboard</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <title>Bytar · Network Threat Console</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <link rel="stylesheet" href="style.css?v=2.0">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.6/purify.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <link rel="stylesheet" href="style.css?v=4.0">
 </head>
-<body data-theme="dark">
-    
-    <nav class="navbar">
-        <div class="brand">Bytar<span>&gt;Dashboard</span></div>
-        <ul class="nav-items">
-            <li id="nav-overview" class="active" onclick="switchPage('overview')">Dashboard</li>
-            <li id="nav-connections" onclick="switchPage('connections')">Active Connections</li>
-            <li id="nav-livemon" onclick="switchPage('livemon')">Live Traffic</li>
-            <li id="nav-tasks" onclick="switchPage('tasks')">Task List</li>
-            <li id="nav-lports" onclick="switchPage('lports')">Listening Ports</li>
-            <li id="nav-firewall" onclick="switchPage('firewall')">Firewall Status</li>
-            <li id="nav-curlparser" onclick="switchPage('curlparser')">Curl Parser</li>
-            <li id="nav-wifipass" onclick="switchPage('wifipass')">Wi-Fi Passwords</li>
-        </ul>
-        <div class="nav-controls">
-            <span id="globalStatus" class="status-text">Analyst Queue: Ready</span>
-            <button id="mainScanBtn" class="action-btn scan-btn" onclick="runGlobalScan()">
-                <span id="btnText">Run Playbook</span>
-                <div class="spinner hidden" id="btnSpinner"></div>
+<body>
+<div class="app">
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+        <div class="logo">
+            <span class="logo-mark">B</span>
+            <div><b>BYTAR</b><small>Network Threat Console</small></div>
+        </div>
+        <nav id="tabs">
+            <button class="nav-item active" data-tab="dashboard">
+                <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+                Dashboard
             </button>
-            <button class="theme-toggle" id="themeBtn" style="display:none;">Toggle</button>
+            <button class="nav-item" data-tab="connections">
+                <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+                Connections <span class="count" id="liveCount">0</span>
+            </button>
+            <button class="nav-item" data-tab="history">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                History <span class="count" id="histCount">0</span>
+            </button>
+            <button class="nav-item" data-tab="traffic">
+                <svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+                Traffic <span class="dot" id="trafDot"></span>
+            </button>
+        </nav>
+        <div class="side-foot">Local sensor<br><span class="mono">127.0.0.1:9001</span></div>
+    </aside>
+
+    <!-- TOP BAR -->
+    <header class="topbar">
+        <div>
+            <h1 id="pageTitle">Dashboard</h1>
+            <p id="pageSub">Real-time overview of host network activity</p>
         </div>
-    </nav>
+        <div class="top-right">
+            <span class="mono muted" id="clock"></span>
+            <span class="pill" id="statusPill"><i></i><span id="status">Idle</span></span>
+            <button id="scanBtn" class="btn primary">Start Monitoring</button>
+        </div>
+    </header>
 
-    <main class="main-content">
-        
-        <div id="page-overview" class="page active">
-            <div class="dashboard-layout">
-                
-                <div class="main-column">
-                    <div class="panel map-panel">
-                        <div id="worldMap"></div>
+    <main class="content">
+
+        <!-- DASHBOARD -->
+        <section id="tab-dashboard" class="tab active">
+            <div class="kpis">
+                <div class="kpi c-info"><span>Active Connections</span><b id="kpiActive">0</b></div>
+                <div class="kpi c-ok"><span>Established</span><b id="kpiEst">0</b></div>
+                <div class="kpi c-accent"><span>Listening Sockets</span><b id="kpiListen">0</b></div>
+                <div class="kpi c-violet"><span>Countries</span><b id="kpiCountry">0</b></div>
+                <div class="kpi c-info"><span>Unique Remote IPs</span><b id="kpiIps">0</b></div>
+                <div class="kpi c-accent"><span>Scanned (ipinfo)</span><b id="kpiScanned">0</b><em id="kpiScannedSub">0 requests today</em></div>
+                <div class="kpi c-crit"><span>Lookup Failed</span><b id="kpiFail">0</b></div>
+            </div>
+
+            <div class="row-map">
+                <div class="card map-card">
+                    <div class="card-h">Global Connection Map
+                        <span class="legend"><i class="lg ok"></i>Established <i class="lg warn"></i>Other active <i class="lg off"></i>Closed <i class="lg look"></i>Lookup</span>
                     </div>
-
-                    <div class="stats-tables-row">
-                        
-                        <div class="panel data-panel" style="flex: 0.8;">
-                            <div class="panel-header">System Metrics</div>
-                            <div class="metrics-container chart-container">
-                                <canvas id="metricsChart"></canvas>
-                            </div>
+                    <div id="worldMap"></div>
+                </div>
+                <div class="side-col">
+                    <div class="card">
+                        <div class="card-h">IP Lookup</div>
+                        <div class="inline-form">
+                            <input type="text" id="scanIp" class="input" placeholder="e.g. 8.8.8.8" autocomplete="off">
+                            <button id="scanIpBtn" class="btn primary">Scan</button>
                         </div>
-
-                        <div class="panel data-panel" style="flex: 1.2;">
-                            <div class="panel-header">Traffic by Country</div>
-                            <div class="scrollable">
-                                <table>
-                                    <thead><tr><th>Country</th><th>Links</th></tr></thead>
-                                    <tbody id="countryTableBody">
-                                        <tr><td colspan="2" class="empty-state">Execute scan to populate telemetry</td></tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                            <div class="tfoot-unknown">
-                                <span>UNRESOLVED / UNKNOWN IPs</span>
-                                <span id="stat-unknown">-</span>
-                            </div>
-                        </div>
-
-                        <div class="panel data-panel" style="flex: 1.5;">
-                            <div class="panel-header">IP Scanner / Threat Intel</div>
-                            <div class="search-bar-compact">
-                                <input type="text" id="ipInput" placeholder="Target IP (e.g. 8.8.8.8)" class="text-input">
-                                <button class="action-btn intel-btn" onclick="scanSpecificIP()">Analyze</button>
-                            </div>
-                            <div class="scrollable">
-                                <table>
-                                    <tbody id="ipTableBody">
-                                        <tr><td colspan="2" class="empty-state">Awaiting target specification...</td></tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-
+                        <div id="scanResult" class="scan-result"><div class="empty">Enter an IP address to look it up.</div></div>
+                    </div>
+                    <div class="card feed-card">
+                        <div class="card-h">Live Activity <span class="muted">state changes</span></div>
+                        <div id="feed" class="feed"><div class="empty">No activity yet. Start monitoring.</div></div>
                     </div>
                 </div>
+            </div>
 
-                <div class="side-column">
-                    <div class="panel iplist-panel">
-                        <div class="panel-header-search">
-                            <div class="search-header-top">
-                                <span>Analyst Findings</span>
-                                <span id="ipListCount" class="badge">0</span>
-                            </div>
-                            <input type="text" id="targetSearch" placeholder="Search IP, Port, Org, Country..." class="text-input search-filter" onkeyup="tableFilter(this, 'ipListContainer', '.target-item')">
-                        </div>
-                        <div class="iplist-container scrollable" id="ipListContainer">
-                            <div class="empty-state">Queue empty. Trigger playbook execution.</div>
-                        </div>
-                    </div>
-                </div>
-                
+            <div class="charts">
+                <div class="card"><div class="card-h">Connections by Country</div><div class="chart-box"><canvas id="chCountry"></canvas></div></div>
+                <div class="card"><div class="card-h">Connection States</div><div class="chart-box"><canvas id="chState"></canvas></div></div>
+                <div class="card"><div class="card-h">Connections per Process</div><div class="chart-box"><canvas id="chProc"></canvas></div></div>
+                <div class="card"><div class="card-h">Connections over Time</div><div class="chart-box"><canvas id="chTime"></canvas></div></div>
             </div>
-        </div>
+        </section>
 
-        <div id="page-connections" class="page" style="display: none; padding: 15px;">
-            <div class="page-header">
-                <h2>Established Connections Logs</h2>
-                <div class="header-controls" style="display:flex; gap:10px;">
-                    <input type="text" placeholder="Search connections..." class="text-input search-filter" onkeyup="tableFilter(this, 'connectionsTableBody', 'tr')">
-                    <button class="action-btn" id="btn-conn" onclick="loadConnections(this)">Refresh Logs</button>
+        <!-- CONNECTIONS -->
+        <section id="tab-connections" class="tab">
+            <div class="card grow table-card">
+                <div class="toolbar">
+                    <input type="text" id="filter" class="input grow-input" placeholder="Search IP, port, country, organization, process, command line…">
+                    <select id="stateFilter" class="input">
+                        <option value="">All states</option>
+                        <option>ESTABLISHED</option><option>TIME_WAIT</option><option>CLOSE_WAIT</option><option>SYN_SENT</option>
+                        <option>SYN_RECEIVED</option><option>FIN_WAIT_1</option><option>FIN_WAIT_2</option><option>LAST_ACK</option>
+                        <option>CLOSING</option><option>CLOSED</option><option>LISTENING</option><option>UDP</option>
+                    </select>
+                    <label class="check"><input type="checkbox" id="onlyFailed"> Lookup failed only</label>
+                    <label class="check"><input type="checkbox" id="showListen"> Show listening sockets</label>
+                    <button id="exportLive" class="btn">Export CSV</button>
+                    <button id="clearLive" class="btn">Clear list</button>
+                </div>
+                <div class="scroll">
+                    <table id="liveTable">
+                        <thead><tr>
+                            <th data-sort="state">State</th><th data-sort="proto">Protocol</th><th data-sort="local">Local</th><th data-sort="remote">Remote</th>
+                            <th data-sort="country">Country</th><th data-sort="org">Organization</th><th data-sort="proc">Process (PID)</th><th data-sort="time">Last Change</th>
+                        </tr></thead>
+                        <tbody id="tbody"></tbody>
+                    </table>
                 </div>
             </div>
-            <div class="panel data-panel scrollable-page-panel">
-                <table>
-                    <thead><tr><th>Protocol</th><th>Local Address</th><th>Remote Address</th><th>Country</th><th>Organization</th><th>PID</th></tr></thead>
-                    <tbody id="connectionsTableBody"></tbody>
-                </table>
-            </div>
-        </div>
+        </section>
 
-        <div id="page-tasks" class="page" style="display: none; padding: 15px;">
-            <div class="page-header">
-                <h2>System Core Tasks</h2>
-                <div class="header-controls" style="display:flex; gap:10px;">
-                    <input type="text" id="taskSearchInput" placeholder="Search Name, Path, Cmd..." class="text-input search-filter" onkeyup="filterTaskBlocks()">
-                    <button class="action-btn" id="btn-serv" onclick="loadRawTasks(this)">Refresh Tasks</button>
+        <!-- HISTORY -->
+        <section id="tab-history" class="tab">
+            <div class="card grow table-card">
+                <div class="toolbar">
+                    <input type="text" id="hfilter" class="input grow-input" placeholder="Search history…">
+                    <button id="exportHist" class="btn">Export CSV</button>
+                    <button id="clearHist" class="btn">Clear history</button>
+                </div>
+                <div class="scroll">
+                    <table id="histTable">
+                        <thead><tr>
+                            <th data-sort="state">Final State</th><th data-sort="proto">Protocol</th><th data-sort="local">Local</th><th data-sort="remote">Remote</th>
+                            <th data-sort="country">Country</th><th data-sort="org">Organization</th><th data-sort="proc">Process (PID)</th><th data-sort="time">Closed</th><th data-sort="dur">Duration</th>
+                        </tr></thead>
+                        <tbody id="hbody"></tbody>
+                    </table>
                 </div>
             </div>
-            
-            <div class="panel data-panel" id="tasksContainer" style="height: calc(100vh - 150px); background: #0E0F11; border: 1px solid #2D3136; padding: 15px; overflow-y: auto;">
-                <div style="color: #9CA3AF; font-style: italic;">Loading tasks...</div>
-            </div>
-        </div>
+        </section>
 
-        <div id="page-lports" class="page" style="display: none; padding: 15px;">
-            <div class="page-header">
-                <h2>Network Socket Bindings (Ports)</h2>
-                <div class="header-controls" style="display:flex; gap:10px;">
-                    <input type="text" placeholder="Search ports..." class="text-input search-filter" onkeyup="tableFilter(this, 'lportsTableBody', 'tr')">
-                    <button class="action-btn" id="btn-ports" onclick="loadParsedData('lports', 4, this)">Refresh Sockets</button>
-                </div>
+        <!-- TRAFFIC -->
+        <section id="tab-traffic" class="tab">
+            <div class="kpis kpis-4">
+                <div class="kpi c-accent"><span>Capture Status</span><b id="tileStatus" class="sm">Off</b></div>
+                <div class="kpi c-ok"><span>Packets / sec</span><b id="tileRate">0</b></div>
+                <div class="kpi c-info"><span>Total Packets</span><b id="tileTotal">0</b></div>
+                <div class="kpi c-violet"><span>Outgoing / Incoming</span><b id="tileDir" class="sm">0 / 0</b></div>
             </div>
-            <div class="panel data-panel scrollable-page-panel">
-                <table>
-                    <thead><tr><th>Protocol</th><th>Local Address</th><th>Foreign Address</th><th>State</th><th>PID</th></tr></thead>
-                    <tbody id="lportsTableBody"></tbody>
-                </table>
+            <div class="card">
+                <div class="card-h">Packets per Second</div>
+                <div class="chart-box short"><canvas id="chPps"></canvas></div>
             </div>
-        </div>
-
-        <div id="page-firewall" class="page" style="display: none; padding: 15px;">
-            <div class="page-header">
-                <h2>Advanced Firewall Telemetry</h2>
-                <div class="header-controls" style="display:flex; gap:10px;">
-                    <input type="text" placeholder="Search rules..." class="text-input search-filter" onkeyup="tableFilter(this, 'firewallTableBody', 'tr')">
-                    <button class="action-btn" id="btn-fw" onclick="loadParsedData('firewall', 2, this)">Query Firewall</button>
+            <div class="card grow table-card">
+                <div class="toolbar">
+                    <input type="text" id="monIp" class="input" style="width:230px" placeholder="Target IP, e.g. 8.8.8.8" autocomplete="off">
+                    <button id="monStart" class="btn primary">Start Capture</button>
+                    <button id="monStop" class="btn" disabled>Stop</button>
+                    <button id="monClear" class="btn">Clear log</button>
+                    <span id="trafChip" class="chip">Capture off</span>
                 </div>
+                <div class="pkt head"><div>Time</div><div>Direction</div><div>Source</div><div>Destination</div><div>Protocol</div></div>
+                <div id="console" class="scroll"></div>
             </div>
-            <div class="panel data-panel scrollable-page-panel">
-                <table>
-                    <thead><tr><th>Property</th><th>Status / Value</th></tr></thead>
-                    <tbody id="firewallTableBody"></tbody>
-                </table>
-            </div>
-        </div>
-
-        <div id="page-wifipass" class="page" style="display: none; padding: 15px;">
-            <div class="page-header">
-                <h2>Saved WLAN Credential Vault</h2>
-                <div class="header-controls" style="display:flex; gap:10px;">
-                    <input type="text" placeholder="Search SSID..." class="text-input search-filter" onkeyup="tableFilter(this, 'wifipassTableBody', 'tr')">
-                    <button class="action-btn" id="btn-wifi" onclick="loadParsedData('wifipass', 2, this)">Decrypt Vault</button>
-                </div>
-            </div>
-            <div class="panel data-panel scrollable-page-panel">
-                <table>
-                    <thead><tr><th>SSID (Network Name)</th><th>Key Content</th></tr></thead>
-                    <tbody id="wifipassTableBody"></tbody>
-                </table>
-            </div>
-        </div>
-        <div id="page-livemon" class="page" style="display: none; padding: 15px;">
-            <div class="page-header">
-                <h2>Real-Time Network Telemetry</h2>
-                <div class="header-controls" style="display:flex; gap:10px;">
-                    <input type="text" id="monIpInput" placeholder="Target IP (e.g. 192.168.1.10)" class="text-input" style="width:200px; font-weight:bold;">
-                    <button class="action-btn scan-btn" id="btn-start-mon" onclick="startWebMonitor()">▶ Start Capture</button>
-                    <button class="action-btn" id="btn-stop-mon" onclick="stopWebMonitor()" style="background-color: transparent; border-color: #EF4444; color: #EF4444;" disabled>◼ Stop</button>
-                    <button class="action-btn intel-btn" onclick="clearMonitorConsole()">Clear Log</button>
-                </div>
-            </div>
-            
-            <div class="panel data-panel" style="height: calc(100vh - 100px); background: #0E0F11; border: 1px solid #2D3136;">
-                <div class="panel-header" style="background: #1A1C20; border-bottom: 1px solid #2D3136; display: flex; justify-content: space-between; align-items: center;">
-                    <div>
-                        <span style="color: #3B82F6; font-weight: 700; letter-spacing: 1px;">LIVE PACKET STREAM</span>
-                        <span id="monPacketCount" class="badge" style="margin-left:15px; background: rgba(59, 130, 246, 0.1); color: #3B82F6; border: 1px solid rgba(59,130,246,0.3);">0 Packets</span>
-                    </div>
-                    <span id="wsStatusBadge" class="badge" style="background: rgba(239, 68, 68, 0.1); color: #EF4444; border: 1px solid rgba(239,68,68,0.3); padding: 4px 10px;">SOCKET OFFLINE</span>
-                </div>
-                
-                <div style="display: flex; background-color: #16181B; padding: 10px 15px; border-bottom: 1px solid #2D3136; font-size: 11px; font-weight: 700; color: #9CA3AF; text-transform: uppercase; letter-spacing: 1px;">
-                    <div style="flex: 1;">Timestamp</div>
-                    <div style="flex: 1;">Direction</div>
-                    <div style="flex: 2;">Source IP : Port</div>
-                    <div style="flex: 2;">Destination IP : Port</div>
-                    <div style="flex: 0.5; text-align: right;">Protocol</div>
-                </div>
-
-                <div id="monitorConsole" class="scrollable" style="padding: 0; font-family: 'Consolas', monospace; font-size: 12px; display: flex; flex-direction: column; overflow-y: auto;">
-                    <div style="padding: 15px; color: #9CA3AF; text-align: center; font-style: italic;">[SYS] Ready to intercept packets. Enter an IP and initialize capture.</div>
-                </div>
-            </div>
-        </div>
-        
-        <div id="page-curlparser" class="page" style="display: none; padding: 15px; height: calc(100vh - 80px);">
-
-            <div style="display: flex; gap: 15px; height: 100%;">
-
-                <div class="panel data-panel" style="flex: 0 0 280px; display: flex; flex-direction: column; background: #0E0F11;">
-                    <div class="panel-header" style="display: flex; justify-content: space-between; align-items: center;">
-                        <span>Request History</span>
-                        <button onclick="toggleCurlModal(true)" class="action-btn" style="padding: 4px 8px; font-size: 11px; background: rgba(59,130,246,0.1); color: #3B82F6;">+ Add cURL</button>
-                    </div>
-                    <div id="curlparserSidebar" class="scrollable" style="flex: 1; padding: 5px;">
-                        <div class="empty-state">No requests yet. Add a new cURL.</div>
-                    </div>
-                </div>
-                <!-- Orta Panel: Request Workspace -->
-                <div class="panel data-panel" style="flex: 1; display: flex; flex-direction: column; background: #0E0F11;">
-                    <div class="panel-header">Request Editor</div>
-                    <div style="padding: 10px; display: flex; gap: 10px; border-bottom: 1px solid #2D3136;">
-                        <select id="reqMethod" class="text-input" style="width: 100px; font-weight: bold; text-align: center;">
-                            <option>GET</option>
-                            <option>POST</option>
-                            <option>PUT</option>
-                            <option>DELETE</option>
-                            <option>PATCH</option>
-                            <option>OPTIONS</option>
-                            <option>HEAD</option>
-                            <option>TRACE</option>
-                            <option>CONNECT</option>
-                        </select>
-                        <input type="text" id="reqUrl" class="text-input" style="flex: 1; font-family: monospace;" placeholder="Target URL...">
-                        <button id="sendReqBtn" onclick="sendcurlparserRequest()" class="action-btn intel-btn">Send</button>
-                    </div>
-                    <div style="padding: 10px; flex: 1; display: flex; flex-direction: column; gap:10px;">
-                        <label style="color:#9CA3AF; font-size:12px;">Headers</label>
-                        <textarea id="reqHeaders" class="text-input" style="flex: 0.4; font-family: 'Consolas', monospace; font-size: 13px; resize: none; background: #16181B; white-space: pre-wrap; word-break: break-all; overflow: auto;" spellcheck="false" placeholder="Host: target.com&#10;User-Agent: Bytar/1.0"></textarea>
-<
-                        <label style="color:#9CA3AF; font-size:12px;">Body / Data</label>
-                        <textarea id="reqBody" class="text-input" style="flex: 0.6; font-family: 'Consolas', monospace; font-size: 13px; resize: none; background: #16181B; white-space: pre-wrap; word-break: break-all; overflow: auto;" spellcheck="false" placeholder="Raw request payload..."></textarea>
-                    </div>
-                </div>
-
-                <!-- Sağ Panel: Response Workspace -->
-                <div class="panel data-panel" style="flex: 1; display: flex; flex-direction: column; background: #0E0F11;">
-                    <div class="panel-header" style="display: flex; justify-content: space-between; align-items: center;">
-                        <span>Response Monitor</span>
-                        <span id="resStatus" class="badge" style="background: rgba(255,255,255,0.05); color: #9CA3AF;">Awaiting Request</span>
-                    </div>
-                    <div style="padding: 10px; flex: 1; display: flex; flex-direction: column; gap:10px;">
-                        <label style="color:#9CA3AF; font-size:12px;">Response Headers</label>
-                        <textarea id="resHeaders" class="text-input" style="flex: 0.4; font-family: 'Consolas', monospace; font-size: 13px; resize: none; background: #0A0A0C; white-space: pre-wrap; word-break: break-all; overflow: auto;" readonly></textarea>
-
-                        <label style="color:#9CA3AF; font-size:12px;">Response Body</label>
-                        <textarea id="resBody" class="text-input" style="flex: 0.6; font-family: 'Consolas', monospace; font-size: 13px; resize: none; background: #0A0A0C; white-space: pre-wrap; word-break: break-all; overflow: auto;" readonly></textarea>
-                    </div>
-                </div>
-                
-            </div>
-        </div>
-</div>
-<div id="curlModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.8); z-index: 9999; justify-content: center; align-items: center; backdrop-filter: blur(4px);">
-    <div class="panel data-panel" style="width: 600px; max-width: 90%; background: #16181B; border: 1px solid #2D3136; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
-        <div class="panel-header" style="border-bottom: 1px solid #2D3136;">Import Raw cURL</div>
-        <div style="padding: 20px;">
-            <textarea id="curlInput" class="text-input" rows="10" style="width: 100%; font-family: monospace; resize: vertical; margin-bottom: 15px;" placeholder="Paste cURL command here (e.g. curl -X POST https://... -H 'Auth: X')"></textarea>
-            <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                <button onclick="toggleCurlModal(false)" class="action-btn" style="background: transparent; border: 1px solid #2D3136; color: #9CA3AF;">Cancel</button>
-                <button onclick="parseCurlAndAdd()" class="action-btn scan-btn">Parse & Load</button>
-            </div>
-        </div>
-    </div>
-</div>
+        </section>
     </main>
-    <script src="script.js"></script>
+</div>
+
+<!-- DETAIL DRAWER -->
+<aside id="drawer" class="drawer" aria-label="Connection details">
+    <div class="drawer-h">
+        <div><b id="drawerTitle">Details</b><small id="drawerSub"></small></div>
+        <button id="drawerClose" class="btn">Close</button>
+    </div>
+    <div id="detail" class="drawer-body"></div>
+</aside>
+
+<script src="script.js?v=4.0"></script>
 </body>
 </html>
